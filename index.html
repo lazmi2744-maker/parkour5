@@ -1,0 +1,321 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Stickbound Extreme</title>
+    <style>
+        :root { --p-purple: #8a2be2; --p-gold: #ffd700; --p-bg: #1a0033; }
+        body { margin: 0; overflow: hidden; background: #000; font-family: 'Segoe UI', sans-serif; touch-action: none; user-select: none; }
+        canvas { display: block; background: linear-gradient(to bottom, #1a0033, #000); }
+        
+        /* UI HUD */
+        #ui { position: absolute; top: 0; left: 0; width: 100%; pointer-events: none; padding: 20px; box-sizing: border-box; color: white; display: flex; justify-content: space-between; }
+        .heart { font-size: 30px; color: #ff69b4; display: inline-block; transition: transform 0.1s; text-shadow: 0 0 10px #ff69b4; }
+        .stats { text-align: right; font-weight: bold; font-size: 18px; }
+        
+        /* Menus */
+        #overlay { position: absolute; inset: 0; background: rgba(0,0,0,0.9); display: none; flex-direction: column; align-items: center; justify-content: center; z-index: 100; color: white; }
+        .shop-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 15px; margin: 20px; max-width: 500px; }
+        .item { border: 2px solid var(--p-purple); padding: 15px; border-radius: 10px; cursor: pointer; text-align: center; pointer-events: auto; }
+        .item:active { transform: scale(0.95); }
+        .item.owned { border-color: #39ff14; color: #39ff14; }
+        
+        /* Mobile Controls */
+        #controls { position: absolute; bottom: 30px; width: 100%; display: none; justify-content: space-between; padding: 0 30px; box-sizing: border-box; }
+        .joy-zone { width: 120px; height: 120px; background: rgba(255,255,255,0.1); border-radius: 60px; position: relative; }
+        .joy-stick { width: 50px; height: 50px; background: rgba(255,255,255,0.3); border-radius: 25px; position: absolute; top: 35px; left: 35px; }
+        .btn-zone { display: flex; gap: 15px; align-items: flex-end; }
+        .m-btn { width: 80px; height: 80px; background: rgba(138, 43, 226, 0.4); border: 2px solid white; border-radius: 40px; display: flex; align-items: center; justify-content: center; font-weight: bold; pointer-events: auto; }
+    </style>
+</head>
+<body>
+
+<div id="ui">
+    <div>
+        <div id="heart" class="heart">❤</div>
+        <div id="lvl-tag" style="font-size: 12px; letter-spacing: 2px;">WORLD 1-1</div>
+    </div>
+    <div class="stats">
+        COINS: <span id="coin-val">0</span><br>
+        DEATHS: <span id="death-val">0</span>
+    </div>
+</div>
+
+<div id="overlay">
+    <h1 id="menu-title">SHOP</h1>
+    <div class="shop-grid" id="shop-items"></div>
+    <button onclick="toggleMenu()" style="padding: 10px 40px; cursor: pointer; pointer-events: auto;">RESUME</button>
+</div>
+
+<canvas id="gameCanvas"></canvas>
+
+<div id="controls">
+    <div class="joy-zone" id="joy"><div class="joy-stick" id="stick"></div></div>
+    <div class="btn-zone">
+        <div class="m-btn" id="run-btn" style="width: 60px; height: 60px;">RUN</div>
+        <div class="m-btn" id="jump-btn">JUMP</div>
+    </div>
+</div>
+
+<script>
+/** * STICKBOUND EXTREME CORE ENGINE
+ * Mario Physics + Persistence + Dual Controls
+ */
+
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+
+// --- GAME CONFIG & SAVE SYSTEM ---
+let save = JSON.parse(localStorage.getItem('stickbound_save')) || {
+    coins: 0, deaths: 0, level: 0, ownedChars: ['purple'], activeChar: 'purple'
+};
+
+function saveGame() { localStorage.setItem('stickbound_save', JSON.stringify(save)); }
+
+const PHYSICS = {
+    GRAVITY: 0.7,
+    ACCEL: 0.5,
+    FRICTION: 0.85,
+    MAX_SPEED: 5,
+    RUN_SPEED: 8.5,
+    JUMP: -13,
+    COYOTE: 6, // Frames
+    BUFFER: 5  // Frames
+};
+
+const CHARACTERS = {
+    'purple': { name: 'Purple', color: '#8a2be2', price: 0, bold: 2 },
+    'red': { name: 'Red Bold', color: '#ff4444', price: 500, bold: 5 },
+    'blue': { name: 'Neon Blue', color: '#00ccff', price: 1000, bold: 2 },
+    'gold': { name: 'Gold Glow', color: '#ffd700', price: 5000, bold: 3 }
+};
+
+// --- PLAYER CLASS ---
+class Player {
+    constructor() {
+        this.reset();
+        this.w = 20;
+        this.h = 40;
+    }
+    reset() {
+        this.x = 100; this.y = 100;
+        this.vx = 0; this.vy = 0;
+        this.grounded = false;
+        this.coyote = 0;
+        this.buffer = 0;
+    }
+    update(keys, platforms) {
+        let currentMax = keys.run ? PHYSICS.RUN_SPEED : PHYSICS.MAX_SPEED;
+        
+        // Horizontal Movement
+        if (keys.left) this.vx -= PHYSICS.ACCEL;
+        else if (keys.right) this.vx += PHYSICS.ACCEL;
+        else this.vx *= PHYSICS.FRICTION;
+
+        if (Math.abs(this.vx) > currentMax) this.vx = Math.sign(this.vx) * currentMax;
+
+        // Vertical Movement
+        this.vy += PHYSICS.GRAVITY;
+        this.x += this.vx;
+        this.checkCollision(platforms, 'x');
+        this.y += this.vy;
+        this.checkCollision(platforms, 'y');
+
+        // Mario-Style Jump logic
+        if (this.grounded) this.coyote = PHYSICS.COYOTE;
+        else this.coyote--;
+
+        if (keys.jump) this.buffer = PHYSICS.BUFFER;
+        else this.buffer--;
+
+        if (this.buffer > 0 && this.coyote > 0) {
+            this.vy = PHYSICS.JUMP;
+            this.buffer = 0;
+            this.coyote = 0;
+            this.grounded = false;
+        }
+
+        // Falling off screen
+        if (this.y > canvas.height) this.die();
+
+        // Heart pulse based on speed
+        let speed = Math.abs(this.vx);
+        document.getElementById('heart').style.transform = `scale(${1 + speed/10})`;
+    }
+    checkCollision(platforms, axis) {
+        this.grounded = false;
+        platforms.forEach(p => {
+            if (this.x < p.x + p.w && this.x + this.w > p.x && this.y < p.y + p.h && this.y + this.h > p.y) {
+                if (axis === 'x') {
+                    this.x -= this.vx;
+                    this.vx = 0;
+                } else {
+                    if (this.vy > 0) {
+                        this.y = p.y - this.h;
+                        this.grounded = true;
+                    } else {
+                        this.y = p.y + p.h;
+                    }
+                    this.vy = 0;
+                }
+            }
+        });
+    }
+    die() {
+        save.deaths++;
+        document.getElementById('death-val').innerText = save.deaths;
+        this.reset();
+        saveGame();
+    }
+    draw() {
+        let char = CHARACTERS[save.activeChar];
+        ctx.strokeStyle = char.color;
+        ctx.lineWidth = char.bold;
+        ctx.lineCap = 'round';
+        let cx = this.x + this.w/2;
+        ctx.beginPath();
+        ctx.arc(cx, this.y + 10, 8, 0, Math.PI*2); // Head
+        ctx.moveTo(cx, this.y + 18); ctx.lineTo(cx, this.y + 32); // Spine
+        ctx.moveTo(cx - 10, this.y + 25); ctx.lineTo(cx + 10, this.y + 25); // Arms
+        ctx.moveTo(cx, this.y + 32); ctx.lineTo(cx - 8, this.y + 42); // Leg L
+        ctx.moveTo(cx, this.y + 32); ctx.lineTo(cx + 8, this.y + 42); // Leg R
+        ctx.stroke();
+    }
+}
+
+// --- LEVEL DESIGN (First 3 levels defined as data) ---
+const WORLD = [
+    { name: "1-1: Twilight Gardens", plat: [[0, 500, 400, 50], [450, 400, 200, 20], [700, 300, 150, 20]], coins: [[470, 370], [720, 270]], goal: [800, 250] },
+    { name: "1-2: Neon Canopy", plat: [[0, 500, 200, 50], [250, 400, 50, 200], [400, 300, 50, 300], [550, 200, 50, 400]], coins: [[260, 370], [410, 270]], goal: [560, 150] },
+    { name: "1-3: Extreme Gaps", plat: [[0, 500, 50, 50], [150, 450, 30, 10], [300, 400, 30, 10], [450, 350, 30, 10]], coins: [[160, 420]], goal: [450, 300] }
+];
+
+// --- CORE LOOP ---
+const player = new Player();
+const input = { left: false, right: false, jump: false, run: false };
+let paused = false;
+
+function init() {
+    canvas.width = window.innerWidth;
+    canvas.height = window.innerHeight;
+    if ('ontouchstart' in window) document.getElementById('controls').style.display = 'flex';
+    
+    // PC Listeners
+    window.addEventListener('keydown', e => {
+        if(e.code === 'KeyA' || e.code === 'ArrowLeft') input.left = true;
+        if(e.code === 'KeyD' || e.code === 'ArrowRight') input.right = true;
+        if(e.code === 'Space' || e.code === 'KeyW') input.jump = true;
+        if(e.shiftKey) input.run = true;
+        if(e.code === 'KeyP') toggleMenu();
+    });
+    window.addEventListener('keyup', e => {
+        if(e.code === 'KeyA' || e.code === 'ArrowLeft') input.left = false;
+        if(e.code === 'KeyD' || e.code === 'ArrowRight') input.right = false;
+        if(e.code === 'Space' || e.code === 'KeyW') input.jump = false;
+        if(!e.shiftKey) input.run = false;
+    });
+
+    // Mobile Listeners
+    document.getElementById('jump-btn').ontouchstart = () => input.jump = true;
+    document.getElementById('jump-btn').ontouchend = () => input.jump = false;
+    document.getElementById('run-btn').ontouchstart = () => input.run = true;
+    document.getElementById('run-btn').ontouchend = () => input.run = false;
+    
+    // Basic Joystick logic
+    document.getElementById('joy').ontouchmove = (e) => {
+        let rect = e.target.getBoundingClientRect();
+        let x = e.touches[0].clientX - rect.left - 60;
+        input.left = x < -10;
+        input.right = x > 10;
+    };
+    document.getElementById('joy').ontouchend = () => { input.left = false; input.right = false; };
+
+    document.getElementById('coin-val').innerText = save.coins;
+    document.getElementById('death-val').innerText = save.deaths;
+    
+    requestAnimationFrame(update);
+}
+
+function update() {
+    if(!paused) {
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        
+        let lvl = WORLD[save.level] || WORLD[0];
+        document.getElementById('lvl-tag').innerText = lvl.name;
+
+        // Draw Background (Symbols)
+        ctx.globalAlpha = 0.1;
+        ctx.fillStyle = "white";
+        ctx.font = "30px Arial";
+        for(let i=0; i<canvas.width; i+=100) ctx.fillText(i%200==0?"🐱":"🐶", i, 200);
+        ctx.globalAlpha = 1;
+
+        // Draw Goal
+        ctx.fillStyle = "#39ff14";
+        ctx.fillRect(lvl.goal[0], lvl.goal[1], 40, 40);
+        if(Math.hypot(player.x - lvl.goal[0], player.y - lvl.goal[1]) < 40) {
+            save.level++;
+            player.reset();
+            saveGame();
+        }
+
+        // Platforms
+        let plats = lvl.plat.map(p => ({x: p[0], y: p[1], w: p[2], h: p[3]}));
+        ctx.fillStyle = "white";
+        plats.forEach(p => ctx.fillRect(p.x, p.y, p.w, p.h));
+
+        // Coins
+        ctx.fillStyle = "gold";
+        lvl.coins.forEach((c, i) => {
+            ctx.beginPath(); ctx.arc(c[0], c[1], 8, 0, Math.PI*2); ctx.fill();
+            if(Math.hypot(player.x - c[0], player.y - c[1]) < 30) {
+                save.coins += 10;
+                document.getElementById('coin-val').innerText = save.coins;
+                lvl.coins.splice(i, 1);
+                saveGame();
+            }
+        });
+
+        player.update(input, plats);
+        player.draw();
+    }
+    requestAnimationFrame(update);
+}
+
+function toggleMenu() {
+    paused = !paused;
+    document.getElementById('overlay').style.display = paused ? 'flex' : 'none';
+    if(paused) renderShop();
+}
+
+function renderShop() {
+    const container = document.getElementById('shop-items');
+    container.innerHTML = '';
+    Object.keys(CHARACTERS).forEach(key => {
+        let c = CHARACTERS[key];
+        let owned = save.ownedChars.includes(key);
+        let div = document.createElement('div');
+        div.className = `item ${owned ? 'owned' : ''}`;
+        div.innerHTML = `<strong>${c.name}</strong><br>${owned ? 'EQUIP' : c.price + ' Coins'}`;
+        div.onclick = () => {
+            if(owned) {
+                save.activeChar = key;
+                toggleMenu();
+            } else if(save.coins >= c.price) {
+                save.coins -= c.price;
+                save.ownedChars.push(key);
+                save.activeChar = key;
+                document.getElementById('coin-val').innerText = save.coins;
+                saveGame();
+                renderShop();
+            }
+        };
+        container.appendChild(div);
+    });
+}
+
+window.onload = init;
+</script>
+</body>
+</html>
